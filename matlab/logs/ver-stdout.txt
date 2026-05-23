@@ -1,0 +1,1 @@
+github.com/matlab/matlab-mcp-core-server v0.9.0

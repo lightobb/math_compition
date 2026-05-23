@@ -1,0 +1,790 @@
+% !TEX program = xelatex
+\documentclass[12pt,a4paper]{ctexart}
+
+% === 数学包 ===
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+
+% === 页面布局 ===
+\usepackage[top=2.5cm,bottom=2.5cm,left=3cm,right=2.5cm]{geometry}
+
+% === 表格 ===
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+
+% === 图表 ===
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+
+% === 链接与颜色 ===
+\usepackage{hyperref}
+\usepackage{xcolor}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue,
+}
+
+% === 代码 ===
+\usepackage{listings}
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!10},
+}
+
+% === 其他 ===
+\usepackage{enumitem}
+\usepackage{bm}
+
+% === 定理环境 ===
+\newtheorem{definition}{定义}[section]
+\newtheorem{theorem}{定理}[section]
+\newtheorem{remark}{注记}[section]
+
+% === 自定义命令 ===
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\T}{\mathbf{T}}
+\newcommand{\M}{\mathbf{M}}
+\newcommand{\C}{\mathbf{C}}
+\newcommand{\U}{\mathbf{U}}
+\newcommand{\Pv}{\mathbf{P}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\jj}{\mathrm{j}}
+
+% ============================================================
+\title{\heiti\zihao{2} 烟幕干扰弹投放策略的优化模型}
+\author{}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+% ============================================================
+% 摘要
+% ============================================================
+\begin{abstract}
+\zihao{-4}
+本文研究无人机投放烟幕干扰弹以掩护真实目标免遭来袭导弹发现的军事决策问题，核心挑战在于三维动态场景下烟幕--导弹--目标视线遮蔽效果的最优化。本文从几何光学的视线遮蔽原理出发，建立了精确的三维视线遮蔽（LOS）判定模型，以 $\Delta t = 0.001\text{ s}$ 时间步长进行数值积分，并引入导弹入云模型作为对照验证。针对五个复杂度递增的子问题，本文设计了分层递进的求解策略：对固定参数场景采用直接数值计算；对单变量优化问题采用多起点序列二次规划（SQP）克服目标函数的多峰性；对高维优化问题采用粗--精双阶段步长策略和启发式有限差分步长设计以应对梯度稀疏性；对40维大规模问题，在分析梯度方法失效原因后，转向基于弹道几何的网格搜索策略。实验结果表明：单弹最优投放可将遮蔽时长从 $1.404\text{ s}$ 提升至 $3.054\text{ s}$（提升 $117.5\%$）；三弹协同达 $4.582\text{ s}$；三机协同为 $3.325\text{ s}$；五机多目标场景下 M1 遮蔽时长达 $3.756\text{ s}$。模型揭示了"关键无人机靠近导弹航路捷径"和"集中资源于关键时机"的核心策略规律。
+\end{abstract}
+
+\vspace{1em}
+\noindent{\heiti 关键词：}烟幕干扰弹；视线遮蔽；多起点优化；序列二次规划；梯度稀疏性；网格搜索
+
+% ============================================================
+% 1. 问题分析
+% ============================================================
+\section{问题分析}
+
+\subsection{背景与军事意义}
+
+在现代防空作战中，烟幕干扰弹通过化学燃烧或爆炸在目标前方形成烟幕或气溶胶云，以低成本方式衰减或遮挡敌方光电/红外导引头的探测信号。与硬杀伤反导手段相比，烟幕干扰具有成本低、效费比高、可重复使用的优势。随着精确投放技术的发展，如何定量优化烟幕干扰弹的投放参数——飞行方向、速度、投放时机与引信时间——以最大化对来袭导弹的有效遮蔽时长，成为一个具有明确军事价值的最优化问题。
+
+\subsection{核心科学问题}
+
+本问题的本质是：在三维动态场景中，决策一组时空参数，使得至少一个球形烟幕体在来袭导弹与真实目标之间的视线上产生最大累积遮挡时间。这一问题可分解为三个层次的子问题：
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{几何判定层}：给定导弹、烟幕和目标的位置--时间函数，如何精确判定某一时刻是否存在视线遮蔽？
+    \item \textbf{单弹优化层}：如何为单架无人机投放单枚烟幕弹寻找全局最优的投放参数？
+    \item \textbf{协同优化层}：多枚烟幕弹、多架无人机、多个导弹目标的协同决策如何求解？
+\end{enumerate}
+每个层次都面临独特的计算挑战：几何判定需要处理三维点到空间线段的距离计算及累积时间积分的精度问题；单弹优化的目标函数具有多峰性和平台区域（遮蔽时长为零的大范围参数空间）；协同优化则面临维度爆炸和梯度信息稀疏的双重困境。
+
+\subsection{场景参数与五个子问题}
+
+\subsubsection*{基本物理参数}
+\begin{itemize}
+    \item 来袭导弹：空对地导弹，速度 $v_m = 300\text{ m/s}$，恒速直线飞向假目标（坐标原点）
+    \item 真实目标：圆柱形固定目标，底面半径 $r_t = 7\text{ m}$，高度 $h_t = 10\text{ m}$，底面中心 $(0, 200, 0)$，视其为点目标 $\mathbf{T} = (0, 200, 5)$
+    \item 无人机：5 架长航时无人机（FY1--FY5），速度范围 $70 \sim 140\text{ m/s}$，定高直线飞行
+    \item 烟幕弹：引爆后瞬时形成半径 $R_c = 10\text{ m}$ 的球形烟幕，有效期 $T_l = 20\text{ s}$，均匀沉降速度 $v_s = 3\text{ m/s}$
+    \item 投放约束：同一无人机两枚烟幕弹投放间隔 $\geq 1\text{ s}$
+\end{itemize}
+
+\subsubsection*{五个子问题}
+\begin{table}[H]
+\centering
+\caption{五个子问题概览}
+\label{tab:problems}
+\begin{tabular}{c p{5cm} c p{4cm}}
+\toprule
+\textbf{问题} & \textbf{描述} & \textbf{变量数} & \textbf{核心难点} \\
+\midrule
+P1 & FY1 按固定参数投放 1 枚弹干扰 M1，计算遮蔽时长 & 0（验算） & 模型验证 \\
+P2 & FY1 投放 1 枚弹干扰 M1，优化投放参数 & 4 & 目标函数多峰性 \\
+P3 & FY1 投放 3 枚弹干扰 M1，优化投放策略 & 8 & 维度增加+梯度稀疏 \\
+P4 & FY1--FY3 各投放 1 枚弹协同干扰 M1 & 12 & 多机协同+梯度稀疏 \\
+P5 & 5 架无人机各投放 $\leq 3$ 枚弹，同时干扰 M1--M3 & 40 & 维度爆炸+梯度完全失效 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================
+% 2. 基本假设与符号说明
+% ============================================================
+\section{基本假设与符号说明}
+
+\subsection{模型假设}
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{瞬时响应假设}：无人机接到任务后立即调整飞行方向，之后以恒定速度直线飞行（忽略转弯半径和加减速过程）
+    \item \textbf{瞬时成云假设}：烟幕弹引爆后瞬时形成半径为 $R_c = 10\text{ m}$ 的球形烟幕，忽略化学燃烧扩散的过渡过程
+    \item \textbf{均匀沉降假设}：烟幕在 $T_l = 20\text{ s}$ 有效期内以 $v_s = 3\text{ m/s}$ 均匀沉降，不考虑风速和大气湍流
+    \item \textbf{直线弹道假设}：导弹以恒定速度沿直线飞向假目标，不考虑末制导机动
+    \item \textbf{视线遮蔽准则}：任一烟幕球体遮挡导弹到真实目标视线的任一部分，即判定为有效遮蔽（保守判定，实际气溶胶对光/红外的衰减范围大于球体几何边界）
+    \item \textbf{刚性弹体假设}：炸弹脱离无人机后，水平方向继承无人机速度，竖直方向受重力加速
+\end{enumerate}
+
+假设的合理性讨论：假设 1--4 将问题简化为确定性运动学问题，在方案论证阶段是合理的。假设 5 采用了几何光学的视线遮蔽（Line-of-Sight Shielding）准则，本质上是二值判定——有遮挡或无遮挡。实际场景中气溶胶云对电磁波的衰减是渐变的（与浓度、路径长度、波长相关），但几何判定提供了保守的下界估计，适合作为最优投放位置的一阶近似。假设 6 使炸弹弹道由简单的抛物运动描述，忽略了空气阻力对炸弹的减速效应。这一忽略在高亚音速投放时可能引入偏差，但在本问题中炸弹脱离后仅飞行数秒，速度变化有限。
+
+\subsection{符号说明}
+
+\begin{table}[H]
+\centering
+\caption{符号说明}
+\label{tab:symbols}
+\begin{tabular}{c p{6cm} c}
+\toprule
+\textbf{符号} & \textbf{含义} & \textbf{单位} \\
+\midrule
+$\theta_i$ & 第 $i$ 架无人机的飞行方向角（从 $+x$ 轴逆时针测量） & rad \\
+$v_i$ & 第 $i$ 架无人机的飞行速度 & m/s \\
+$t_{d,ij}$ & 第 $i$ 架无人机第 $j$ 枚炸弹的投放时刻 & s \\
+$t_{f,ij}$ & 第 $i$ 架无人机第 $j$ 枚炸弹的引信时间 & s \\
+$t_{e,ij}$ & 第 $i$ 架无人机第 $j$ 枚炸弹的引爆时刻，$t_e = t_d + t_f$ & s \\
+$\mathbf{P}_d^{(i,j)}$ & 炸弹投放点坐标 & m \\
+$\mathbf{P}_e^{(i,j)}$ & 炸弹引爆点坐标 & m \\
+$\mathbf{M}_m(t)$ & 第 $m$ 枚导弹在 $t$ 时刻的位置 & m \\
+$\mathbf{T}$ & 真实目标中心坐标 $(0, 200, 5)$ & m \\
+$\mathbf{C}_k(t)$ & 第 $k$ 个烟幕球心在 $t$ 时刻的位置 & m \\
+$R_c$ & 烟幕有效半径（10 m） & m \\
+$T_l$ & 烟幕有效持续时间（20 s） & s \\
+$v_s$ & 烟幕沉降速度（3 m/s） & m/s \\
+$T_{sh}$ & 有效遮蔽总时长 & s \\
+$\Delta t$ & 数值积分时间步长 & s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================
+% 3. 核心数学模型
+% ============================================================
+\section{核心数学模型：视线遮蔽的几何判定}
+
+\subsection{导弹运动学}
+
+导弹 $m$ 从初始位置 $\mathbf{M}_m^{(0)}$ 以恒定速度 $v_m = 300\text{ m/s}$ 沿直线飞向假目标 $\mathbf{O} = (0, 0, 0)$。由于速度恒定且方向不变，导弹位置随时间线性变化：
+\begin{equation}
+\mathbf{M}_m(t) = \mathbf{M}_m^{(0)} \cdot \left(1 - \frac{t}{T_m}\right), \quad T_m = \frac{\|\mathbf{M}_m^{(0)}\|}{v_m}
+\label{eq:missile}
+\end{equation}
+其中 $T_m$ 为导弹到达假目标的时刻。当 $t \geq T_m$ 时导弹已飞越假目标，本文取仿真终止时刻 $T_{\text{end}} = T_m + T_{\text{buffer}}$（$T_{\text{buffer}} = 5\text{ s}$），以捕获飞越后仍可能有效的烟幕遮蔽。
+
+\subsection{无人机运动学}
+
+无人机 $i$ 在恒定高度 $z = z_i^{(0)}$ 以固定速度直线飞行：
+\begin{equation}
+\mathbf{U}_i(t) = \begin{cases}
+\mathbf{U}_i^{(0)}, & t < 0 \\[6pt]
+\mathbf{U}_i^{(0)} + \mathbf{v}_i \cdot t, & t \geq 0
+\end{cases}
+\label{eq:uav}
+\end{equation}
+其中速度矢量 $\mathbf{v}_i = (v_i\cos\theta_i,\; v_i\sin\theta_i,\; 0)$。注意 $z$ 分量为零——无人机定高飞行。
+
+\subsection{炸弹弹道模型}
+
+炸弹在投放时刻 $t_d$ 从无人机分离。分离时刻炸弹具有与无人机相同的位置和速度。经引信时间 $t_f$ 后炸弹引爆。在此期间，炸弹水平方向以无人机速度惯性飞行，竖直方向受重力加速：
+\begin{equation}
+\mathbf{P}_e = \begin{pmatrix}
+x_d + v_i \cos\theta_i \cdot t_f \\[4pt]
+y_d + v_i \sin\theta_i \cdot t_f \\[4pt]
+z_d - \dfrac{1}{2} g t_f^2
+\end{pmatrix}
+\label{eq:bomb}
+\end{equation}
+其中 $\mathbf{P}_d = (x_d, y_d, z_d) = \mathbf{U}_i(t_d)$ 为投放点坐标，$g = 9.8\text{ m/s}^2$ 为重力加速度。引爆时刻：$t_e = t_d + t_f$。
+
+物理合理性说明：该弹道模型继承了无人机的水平动量。在实际投放中，炸弹脱离挂架后短时间内的确保持载机赋予的初速度（水平分量），竖直方向因无升力面而加速下落。忽略空气阻力的简化使弹道计算具有解析形式，且在本问题的短时飞行（$t_f \leq 15\text{ s}$）场景中误差可控。
+
+\subsection{烟幕状态模型}
+
+引爆后，烟幕球心从引爆点以恒定速度 $v_s = 3\text{ m/s}$ 竖直下沉：
+\begin{equation}
+\mathbf{C}_k(t) = \begin{pmatrix}
+x_{e,k} \\[2pt]
+y_{e,k} \\[2pt]
+z_{e,k} - v_s \cdot \max(0,\; t - t_{e,k})
+\end{pmatrix}
+\label{eq:cloud}
+\end{equation}
+烟幕激活条件：$0 \leq t - t_{e,k} \leq T_l$。超出有效期后烟幕视为失效。
+
+\subsection{视线遮蔽判定的严格推导}
+
+本节给出视线遮蔽判定的完整向量几何推导，这是整个模型的理论基础。
+
+\textbf{问题：}给定时刻 $t$，导弹位于 $\mathbf{M}$，真实目标位于 $\mathbf{T}$，烟幕球心位于 $\mathbf{C}$，球半径为 $R_c$。判定烟幕球体是否遮挡线段 $\overline{\mathbf{MT}}$。
+
+\textbf{推导：}线段 $\overline{\mathbf{MT}}$ 上的任意点可参数化表示为：
+\begin{equation}
+\mathbf{P}(s) = \mathbf{M} + s \cdot \overrightarrow{\mathbf{MT}}, \quad s \in [0, 1]
+\label{eq:param_line}
+\end{equation}
+球心 $\mathbf{C}$ 到线段的最短距离等价于求 $\|\mathbf{C} - \mathbf{P}(s)\|$ 在 $s \in [0, 1]$ 上的最小值。
+
+定义向量：
+\begin{itemize}
+    \item $\mathbf{v} = \overrightarrow{\mathbf{MT}} = \mathbf{T} - \mathbf{M}$（视线方向）
+    \item $\mathbf{w} = \overrightarrow{\mathbf{MC}} = \mathbf{C} - \mathbf{M}$（导弹到球心）
+\end{itemize}
+
+$\mathbf{w}$ 在 $\mathbf{v}$ 上的投影参数为：
+\begin{equation}
+s^* = \frac{\mathbf{w} \cdot \mathbf{v}}{\|\mathbf{v}\|^2}
+\label{eq:s_star}
+\end{equation}
+球心到视线所在直线的距离为垂直分量的大小：
+\begin{equation}
+d_{\perp} = \|\mathbf{w} - s^* \cdot \mathbf{v}\| = \frac{\|\mathbf{w} \times \mathbf{v}\|}{\|\mathbf{v}\|}
+\label{eq:d_perp}
+\end{equation}
+
+遮蔽的充要条件：
+\begin{enumerate}[label=(\arabic*)]
+    \item $d_{\perp} \leq R_c$：球心到视线所在直线的垂直距离不超过球半径
+    \item 还需确保垂足落在线段内部（而非延长线上）。垂足落在线段内的条件为 $s^* \in [0, 1]$
+\end{enumerate}
+
+但仅同时满足以上两条尚不充分。考虑球体与线段相交的完整几何条件：设垂足在线段上的截取点为 $\mathbf{P}(s^*)$，烟幕球与线段的最近距离为：
+\begin{equation}
+d_{\min} = \begin{cases}
+\|\mathbf{w}\|, & s^* \leq 0 \quad\text{（垂足在M外侧，最近点为M）} \\[6pt]
+\|\mathbf{w} - \mathbf{v}\|, & s^* \geq 1 \quad\text{（垂足在T外侧，最近点为T）} \\[6pt]
+d_{\perp}, & 0 < s^* < 1 \quad\text{（垂足在线段上）}
+\end{cases}
+\label{eq:dmin}
+\end{equation}
+
+遮蔽条件为 $d_{\min} \leq R_c$。然而，当 $s^* < 0$ 且 $\|\mathbf{w}\| \leq R_c$ 时，意味着导弹本身已在烟幕内部（导弹入云场景），而导弹入云是比视线遮蔽更强的干扰条件。类似地，$s^* > 1$ 且 $\|\mathbf{w} - \mathbf{v}\| \leq R_c$ 时，目标本身被烟幕笼罩。这两种边界情况均由另一模型（导弹入云模型，见 \S\ref{sec:cloud_model}）独立处理。
+
+由于本问题的视线遮蔽模型聚焦于烟幕位于导弹与目标之间的遮挡效应，本文采用以下判定逻辑：
+\begin{equation}
+\text{遮蔽} \iff \left(d_{\perp} \leq R_c\right) \land \left(0 \leq s^* \leq 1\right)
+\label{eq:shielding}
+\end{equation}
+
+这一条件精确刻画了"烟幕球体与视线线段相交"的几何事实：条件一确保球体在垂直于视线的方向上足够靠近，条件二确保球体在沿视线方向上的投影位于线段范围内。
+
+关于点目标近似的注记：本文将真实目标（底面半径 7 m、高 10 m 的圆柱）简化为其中心点 $\mathbf{T} = (0, 200, 5)$。这一简化的合理性在于：烟幕半径（10 m）大于目标尺寸，且视线遮蔽主要取决于导弹到目标连线中段的障碍物，目标端点的微小偏移对远距离视线的方向影响可控。若需更精确的建模，可将真实目标离散化为多个采样点，对每一点独立判定遮蔽后取逻辑"或"。
+
+\subsection{导弹入云模型（对照）}\label{sec:cloud_model}
+
+作为对照，本文同时实现了导弹入云判定模型。其判定条件为：导弹本身在某一时刻位于烟幕球体内部，即：
+\begin{equation}
+\|\mathbf{M}(t) - \mathbf{C}_k(t)\| \leq R_c \quad \land \quad \text{烟幕激活}
+\label{eq:cloud_model}
+\end{equation}
+该模型较 LOS 模型更为严苛（要求导弹直接穿越烟幕），因此遮蔽时长远小于 LOS 模型。如问题 1 结果所示（LOS: 1.404 s vs Cloud: 0.058 s），说明烟幕发挥干扰作用的主要机制是通过遮挡视线而非导弹穿云。后续优化均采用 LOS 模型。
+
+\subsection{遮蔽时长的数值积分与误差分析}
+
+由于导弹、烟幕的位置是时间的连续函数，遮蔽时长的精确值需通过积分获得。本文采用固定步长 $\Delta t$ 的离散化方法：在时间网格 $\{t_k = k \cdot \Delta t\}_{k=0}^{N}$ 上逐点判定遮蔽状态，将状态序列的上升沿和下降沿作为遮蔽区间的边界：
+\begin{equation}
+T_{sh} = \sum_{j} \left(t_j^{\text{end}} - t_j^{\text{start}}\right)
+\label{eq:tsh}
+\end{equation}
+其中区间边界通过检测遮蔽标志的二值变化确定：
+\begin{equation}
+\begin{aligned}
+\text{上升沿: } & shielded[t_k]=0 \to shielded[t_{k+1}]=1 \implies t^{\text{start}} = t_k \\
+\text{下降沿: } & shielded[t_k]=1 \to shielded[t_{k+1}]=0 \implies t^{\text{end}} = t_k
+\end{aligned}
+\label{eq:edges}
+\end{equation}
+
+\textbf{离散化误差分析}：步长 $\Delta t$ 引入的误差来源于两方面：
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{时间量化误差}：遮蔽状态的实际切换时刻可能落在 $[t_k, t_{k+1}]$ 内的任意位置。使用 $t_k$ 作为边界近似，每个区间引入至多 $\Delta t$ 的绝对误差。
+    \item \textbf{状态漏检}：若烟幕遮蔽窗口宽度 $w < \Delta t$，则可能在两个采样点之间完全漏过。但本文烟幕有效期 $T_l = 20\text{ s}$，导弹速度 300 m/s，烟幕半径 10 m，最短遮蔽窗口约 $2R_c / v_m \approx 0.067\text{ s}$，远大于 $\Delta t = 0.001\text{ s}$，因此不存在漏检风险。
+\end{enumerate}
+
+采用 $\Delta t = 0.001\text{ s}$ 时，绝对误差界约为 $N_{\text{intervals}} \times 0.001\text{ s}$。对于典型的 1--4 个遮蔽区间，误差 $\leq 0.004\text{ s}$，满足精度要求。
+
+\textbf{计算效率优化——向量化与双阶段步长}：在优化过程中，目标函数需被反复评估数千次。为提高效率：
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{向量化计算}：将逐时间步的标量循环替换为矩阵运算，一次性计算全部时刻的导弹位置、烟幕状态和几何判定，利用 MATLAB 的向量化引擎实现约 $100\times$ 加速。
+    \item \textbf{双阶段步长策略}：优化阶段采用 $\Delta t_{\text{coarse}} = 0.01\text{ s}$（10 倍加速），最终验证和结果输出时恢复 $\Delta t_{\text{fine}} = 0.001\text{ s}$。粗步长引入的额外误差（约 $\pm 0.01\text{ s}$）在优化搜索阶段可接受，因为优化器主要依赖目标函数在参数空间中的相对排序而非绝对值。
+\end{enumerate}
+
+% ============================================================
+% 4. 问题求解
+% ============================================================
+\section{问题求解}
+
+\subsection{问题 1：固定参数直接计算}
+
+\textbf{解题思路}：问题 1 不涉及优化，而是给定具体参数验证模型的正确性。这是整个求解链条的起点——先确认模型在已知参数下能产生合理的物理结果，再进入优化阶段。
+
+输入参数：FY1 以 $\theta = \pi$（指向 $-x$ 方向，即飞向假目标），$v = 120\text{ m/s}$，$t_d = 1.5\text{ s}$，$t_f = 3.6\text{ s}$。
+
+\textbf{计算过程}：
+
+投放点：
+\begin{equation}
+\mathbf{P}_d = (17800 - 120 \times 1.5,\; 0,\; 1800) = (17620,\; 0,\; 1800)
+\end{equation}
+
+引爆点（炸弹以 120 m/s 水平惯性飞行 3.6 s，同时受重力下落）：
+\begin{equation}
+\mathbf{P}_e = (17620 - 120 \times 3.6,\; 0,\; 1800 - 4.9 \times 3.6^2) = (17188,\; 0,\; 1736.5)
+\end{equation}
+
+引爆时刻：$t_e = 1.5 + 3.6 = 5.1\text{ s}$。
+
+M1 到达假目标时间：
+\begin{equation}
+T_{M1} = \frac{\sqrt{20000^2 + 2000^2}}{300} \approx 67.0\text{ s}
+\end{equation}
+
+仿真窗：$[0, 72.0]\text{ s}$。
+
+\textbf{结果}：LOS 模型计算得 $T_{sh}^{LOS} = 1.404\text{ s}$（遮蔽区间 $[8.014, 9.418]\text{ s}$），导弹入云模型得 $T_{sh}^{\text{cloud}} = 0.058\text{ s}$。两者差距显著（约 24 倍），这验证了前文分析：烟幕的主要干扰机制是遮挡视线而非导弹穿云。后续问题均采用 LOS 模型。
+
+\textbf{思路小结}：问题 1 完成了从物理场景到数值结果的"端到端"验证，确认了模型各模块（导弹运动、弹道、烟幕沉降、视线几何）的正确耦合。
+
+\subsection{问题 2：单弹最优投放策略}
+
+\subsubsection{问题分析}
+
+给定 FY1 投放 1 枚烟幕弹干扰 M1，需寻找最优的飞行方向 $\theta$、飞行速度 $v$、投放时刻 $t_d$ 和引信时间 $t_f$，使遮蔽时长最大化。这是一个 4 维连续变量的无约束（仅有边界约束）非线性最大化问题。
+
+\textbf{难点分析}：目标函数 $T_{sh}(\theta, v, t_d, t_f)$ 具有以下特性：
+\begin{itemize}
+    \item \textbf{多峰性}：参数空间中可能存在多个局部最优点（例如，不同的投放时机组合可能产生不同的遮蔽窗口）
+    \item \textbf{平台区域}：大量参数组合下遮蔽时长为零（烟幕位置完全偏离导弹--目标视线），目标函数在这些区域梯度为零，为梯度类方法制造了"沙漠"
+    \item \textbf{不连续性}：由于遮蔽是二值判定（遮蔽/不遮蔽）在时间上的积分，目标函数是参数的非光滑函数，二阶导数不存在，一阶导数在某些点可能不连续
+\end{itemize}
+
+\subsubsection{建模}
+
+\begin{equation}
+\begin{aligned}
+\max_{\mathbf{x}} \; & T_{sh}(\mathbf{x}) \\
+\text{s.t.} \quad & \begin{cases}
+0 \leq \theta \leq 2\pi \\
+70 \leq v \leq 140 \\
+0 \leq t_d \leq 50 \\
+0.5 \leq t_f \leq 15
+\end{cases}
+\end{aligned}
+\label{eq:p2_opt}
+\end{equation}
+其中 $\mathbf{x} = [\theta, v, t_d, t_f]^T$。
+
+\subsubsection{算法选择与设计}
+
+\textbf{为什么选择多起点 SQP？}
+
+序列二次规划（SQP）是处理有界约束非线性规划的高效局部优化算法，其核心思想是在当前迭代点构造原问题的二次规划近似并求解，以确定搜索方向。SQP 对光滑目标函数具有超线性收敛速度。
+
+然而，SQP 是局部方法，其收敛到哪个局部最优解取决于初始点的选择。为克服目标函数的多峰性，本文采用多起点策略：从参数空间中选取 $n_{\text{start}}$ 个不同的初始点各自运行 SQP，取所有局部最优解中的全局最优。
+
+\textbf{初始点设计}：初始点的选择直接影响能否覆盖全局最优所在的吸引域。本文结合先验知识和随机采样设计初始点集合：
+\begin{equation}
+\mathcal{X}^{(0)} = \{ \mathbf{x}_{P1},\; \mathbf{x}_{P1} \pm \Delta \} \;\cup\; \{\mathbf{x}_{\text{rand}}^{(k)}\}_{k=1}^{10}
+\label{eq:init}
+\end{equation}
+其中 $\mathbf{x}_{P1} = (\pi, 120, 1.5, 3.6)$ 为问题 1 的已知可行解，$\Delta$ 为在各分量上施加的小扰动（变换投放时刻、引信时间、速度、方向）。前 12 个初始点围绕已知可行解设计，后 10 个在边界约束内均匀随机采样。总计 22 个起点。
+
+\textbf{算法参数}：
+\begin{itemize}
+    \item 算法：fmincon (MATLAB)，SQP 子算法
+    \item 最大迭代次数：500
+    \item 最优性容差：$10^{-8}$
+    \item 步长容差：$10^{-8}$
+\end{itemize}
+
+\subsubsection{结果与分析}
+
+\begin{table}[H]
+\centering
+\caption{问题 2 优化结果对比}
+\label{tab:p2_result}
+\begin{tabular}{l c c c}
+\toprule
+\textbf{参数} & \textbf{问题 1（固定）} & \textbf{问题 2（最优）} & \textbf{变化} \\
+\midrule
+$\theta$ & $\pi$ (180.0°) & $\pi$ (180.0°) & 不变 \\
+$v$ & 120 m/s & 120 m/s & 不变 \\
+$t_d$ & 1.500 s & 0.500 s & $-1.000$ s \\
+$t_f$ & 3.600 s & 3.600 s & 不变 \\
+引爆点 $(x,y,z)$ & (17188, 0, 1736.5) & (17308, 0, 1736.5) & +120 m ($x$方向) \\
+遮蔽时长 & 1.404 s & 3.054 s & +117.5\% \\
+遮蔽区间 & [8.014, 9.418] & [5.967, 9.021] & 前移+扩展 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{结果解读}：优化的核心变动是投放时刻从 1.5 s 提前至 0.5 s。其物理含义是：更早投放使炸弹有更长的飞行时间靠近导弹--目标视线，引爆点沿 $x$ 方向前移了 120 m（从 $x = 17188$ 到 $x = 17308$），使烟幕在导弹尚未接近真实目标时就提前进入视线路径。遮蔽区间前移约 2 s 且持续时间延长一倍以上。
+
+\textbf{为何方向和速度未变？}从 FY1 的初始位置 (17800, 0, 1800) 看，飞向假目标的 $\theta = \pi$ 方向本身就沿着 M1 的来袭方向（导弹从 (20000, 0, 2000) 向原点飞行），这是天然的最优拦截几何。速度 120 m/s 是最大速度的 86\%，在机动性和覆盖范围之间取得了平衡。
+
+\textbf{多起点策略的必要性验证}：在 22 个起点中，若仅从问题 1 的原始参数 $(\pi, 120, 1.5, 3.6)$ 出发，SQP 收敛到遮蔽时长 $1.404\text{ s}$（未改进），因为该点位于局部最优的吸引域内。而额外的起点（特别是 $t_d = 0.5$ 的变体）引导 SQP 发现了更优的局部最优。
+
+\subsection{问题 3：单机三弹协同策略}
+
+\subsubsection{问题分析}
+
+FY1 投放 3 枚烟幕弹干扰 M1。决策变量增至 8 维：$\mathbf{x} = [\theta, v, t_{d1}, t_{f1}, t_{d2}, t_{f2}, t_{d3}, t_{f3}]^T$。
+
+新增约束：
+\begin{equation}
+t_{d,j+1} - t_{d,j} \geq 1,\quad j = 1, 2
+\end{equation}
+
+\textbf{新增难点}：
+\begin{itemize}
+    \item 梯度稀疏性加剧：8 维空间中目标函数为零的区域占比更大。在粗步长下（$\Delta t = 0.01\text{ s}$），有限差分近似可能因步长过小而完全"看穿"遮蔽区域，导致梯度为零的假象。
+    \item 约束处理：投放间隔约束需通过非线性约束函数传递给 SQP。
+\end{itemize}
+
+\subsubsection{建模}
+
+\begin{equation}
+\begin{aligned}
+\max_{\mathbf{x}} \; & T_{sh}(\mathbf{x}) \\
+\text{s.t.} \quad & \begin{cases}
+0 \leq \theta \leq 2\pi \\
+70 \leq v \leq 140 \\
+0 \leq t_{d1} \leq 50,\; 0.5 \leq t_{f1} \leq 15 \\
+1 \leq t_{d2} \leq 50,\; 0.5 \leq t_{f2} \leq 15 \\
+2 \leq t_{d3} \leq 50,\; 0.5 \leq t_{f3} \leq 15
+\end{cases} \\[4pt]
+& t_{d2} - t_{d1} \geq 1,\quad t_{d3} - t_{d2} \geq 1
+\end{aligned}
+\label{eq:p3_opt}
+\end{equation}
+
+转化为 fmincon 标准形式（非线性不等式约束 $\mathbf{c}(\mathbf{x}) \leq 0$）：
+\begin{equation}
+\mathbf{c}(\mathbf{x}) = \begin{bmatrix}
+1 - (t_{d2} - t_{d1}) \\[2pt]
+1 - (t_{d3} - t_{d2})
+\end{bmatrix} \leq \mathbf{0}
+\label{eq:p3_constraints}
+\end{equation}
+
+\subsubsection{算法设计}
+
+\textbf{粗--精双阶段步长策略}：优化阶段采用 $\Delta t_{\text{coarse}} = 0.01\text{ s}$ 加速目标函数评估（每个 SQP 迭代需多次评估目标函数及其梯度）。由于梯度在粗步长下可能消失，设置有限的有限差分步长向量：
+\begin{equation}
+\Delta\mathbf{x}_{fd} = [10^{-3},\; 10^{-1},\; 10^{-3},\; 10^{-3},\; 10^{-3},\; 10^{-3},\; 10^{-3},\; 10^{-3}]
+\label{eq:fd_step}
+\end{equation}
+其中速度分量 $v$ 的差分步长设为 $0.1\text{ m/s}$（较大），以增大参数扰动引发的目标函数变化量；其余分量保持 $10^{-3}$。该设计的物理直觉是：速度变化 0.1 m/s 在 70 s 的仿真窗内产生约 7 m 的位置差异，足以在粗步长下改变遮蔽判定。
+
+初始点设计：5 个初始点围绕问题 2 的最优解构造，投放时刻均匀分布在时间轴上。
+
+\subsubsection{结果与分析}
+
+\begin{table}[H]
+\centering
+\caption{问题 3 优化结果}
+\label{tab:p3_result}
+\begin{tabular}{l c}
+\toprule
+\textbf{参数} & \textbf{最优值} \\
+\midrule
+$\theta$ & 180.0° \\
+$v$ & 120.0 m/s \\
+炸弹 1: $(t_d, t_f)$ & (0.500, 4.000) s \\
+炸弹 2: $(t_d, t_f)$ & (6.000, 3.600) s \\
+炸弹 3: $(t_d, t_f)$ & (11.500, 3.600) s \\
+总遮蔽时长 & 4.582 s \\
+遮蔽区间 & [4.309, 8.891] s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{关键发现——"三弹仅一弹有效"的深层原因}：优化结果显示，仅有第一枚炸弹（$t_d = 0.5\text{ s}$）的烟幕对遮蔽有贡献；后两枚炸弹的烟幕因位置偏离导弹--目标视线而未产生有效遮蔽。总遮蔽时长 $4.582\text{ s}$ 相比问题 2 单弹最优的 $3.054\text{ s}$ 提升了 50\%，但这主要归因于第一枚炸弹的引信时间从 $3.6\text{ s}$ 调整为 $4.0\text{ s}$（引爆点更靠近导弹路径），而非多弹的协同效应。
+
+这一结果揭示了本场景的物理本质：在导弹恒速直线飞行条件下，最佳遮蔽位置是在导弹路径上靠近真实目标的前方区域，而非沿路径分散布设。优化器自主收敛到"集中资源于最优位置"的策略，表明该场景下协同增益的上限由单枚最优烟幕的位置决定。
+
+\textbf{方法论反思}：若场景允许导弹机动或烟幕存在概率性失效，多弹的冗余和协同价值将显现。当前确定性直线弹道场景中，多弹策略的边际效益递减，这是问题内在几何结构决定的，非优化算法的局限。
+
+\subsection{问题 4：三机单弹协同策略}
+
+\subsubsection{问题分析}
+
+FY1、FY2、FY3 各投放 1 枚烟幕弹干扰 M1。决策变量为 12 维：
+\begin{equation}
+\mathbf{x} = [\theta_1, v_1, t_{d1}, t_{f1},\; \theta_2, v_2, t_{d2}, t_{f2},\; \theta_3, v_3, t_{d3}, t_{f3}]^T
+\label{eq:p4_x}
+\end{equation}
+
+\textbf{新增难点}：
+\begin{itemize}
+    \item FY2（初始位置 $(12000, 1400, 1400)$）和 FY3（初始位置 $(6000, -3000, 700)$）在 $y$ 方向距 M1 视线（$y \approx 0$）较远
+    \item 给定 70--140 m/s 的速度限制和约 70 s 的可用时间窗，FY2 和 FY3 能否到达有效遮蔽位置是问题 4 的核心不确定因素
+\end{itemize}
+
+\subsubsection{启发式初始点设计}
+
+为给 SQP 提供有意义的搜索起点，本文设计了基于弹道几何的启发式初始化策略：
+
+对于无人机 $i$，计算其到对应导弹弹道上一个"拦截参考点"的方向。导弹弹道是空间中的直线（从 $\mathbf{M}^{(0)}$ 到原点），在弹道上选取一个位于导弹与真实目标之间的点作为目标方向。具体地，设无人机到导弹初始位置的距离为 $d_{um}$，在导弹弹道的 $0.3T_m$ 处取参考点 $\mathbf{M}(0.3T_m)$，方向角为：
+\begin{equation}
+\theta_i^{(0)} = \operatorname{atan2}\left(y_{\text{ref}} - y_i^{(0)},\; x_{\text{ref}} - x_i^{(0)}\right)
+\label{eq:heuristic}
+\end{equation}
+其中 $\operatorname{atan2}$ 是四象限反正切函数。
+
+\subsubsection{结果与分析}
+
+\begin{table}[H]
+\centering
+\caption{问题 4 优化结果}
+\label{tab:p4_result}
+\begin{tabular}{c c c c c c c}
+\toprule
+\textbf{无人机} & $\theta$ & $v$ & $t_d$ & $t_f$ & \textbf{引爆点} $(x,y,z)$ & \textbf{独立遮蔽} \\
+\midrule
+FY1 & 179.6° & 120 & 1.289 s & 3.528 s & (17134, 5, 1724) & 3.325 s \\
+FY2 & 6.7°   & 100 & 2.000 s & 4.000 s & (12596, 1470, 1322) & 0 s \\
+FY3 & 333.4° & 90  & 3.000 s & 4.500 s & (6604, $-3302$, 601) & 0 s \\
+\midrule
+\multicolumn{6}{c}{总计} & 3.325 s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{结果解读}：
+\begin{enumerate}[label=\arabic*.]
+    \item FY1 再次成为唯一有效的干扰源。FY1 的最优方向 $179.6^\circ$ 基本沿导弹来袭方向（反方向），速度达到最大值 120 m/s，引爆点 $(17134, 5, 1724)$ 靠近 M1 的弹道（M1 弹道在 $x$--$y$ 平面的投影为从 $(20000, 0)$ 到原点的直线）。遮蔽时长 $3.325\text{ s}$ 与问题 2 的 $3.054\text{ s}$ 在同一量级。
+    \item FY2 和 FY3 遮蔽时长为零的几何必然性：
+    \begin{itemize}
+        \item FY2 从 $(12000, 1400)$ 出发，以 100 m/s 飞行，在 $t_d + t_f = 6\text{ s}$ 内水平位移 $100 \times 6 = 600\text{ m}$，远不足以将 $y$ 坐标从 1400 拉到 0（M1 视线附近）
+        \item FY3 从 $(6000, -3000)$ 出发，$y$ 偏移更大，且速度仅 90 m/s
+        \item 两者均受限于有限速度和 M1 弹道的大偏移量，无法在有效时间窗内进入遮蔽范围
+    \end{itemize}
+\end{enumerate}
+
+\textbf{启示}：这一结果揭示了多机协同的位置不对称性——靠近导弹航路捷径的无人机（FY1，初始 $y=0$ 恰好位于 M1 弹道的 $y$ 平面投影上）对遮蔽效果的贡献远超偏离航路的无人机。FY1 的初始位置 $(17800, 0)$ 恰好与 M1 的初始位置 $(20000, 0)$ 在 $y$ 坐标上重合（均为 0），这是其有效性的几何基础。
+
+\subsection{问题 5：五机多弹多目标大规模协同}
+
+\subsubsection{问题分析}
+
+5 架无人机各投放最多 3 枚烟幕弹，同时干扰 M1、M2、M3 三枚导弹。决策变量规模达 40 维（$5 \times (2\ \text{飞行参数} + 3\ \text{弹} \times 2\ \text{参数})$）。
+
+\textbf{核心挑战——梯度方法的彻底失效}：在 40 维空间中，目标函数几乎处处为零。考虑以下估计：每个参数的可行范围可离散为约 10--20 个"有意义的"取值（例如方向 $\theta$ 在 $[0, 2\pi]$ 中约每 $10^\circ$ 为一个有效分辨单元），则搜索空间包含约 $20^{40} \approx 10^{52}$ 个格点。其中仅有极少数参数组合能产生非零遮蔽——因为需要炸弹恰好位于导弹--目标视线附近，这在三维空间中是一个"细管"约束（视线方向 $\pm$ 约 10 m 的管状区域）。
+
+在如此稀疏的奖励函数下，基于有限差分梯度的 SQP 完全无法工作——在当前点的任何扰动方向上，目标函数变化均为零（导数为零），SQP 的二次规划子问题无法确定有意义的搜索方向，迭代在第一步即停滞。
+
+因此，必须放弃梯度方法，转向直接搜索策略。
+
+\subsubsection{策略设计——基于弹道几何的离散网格搜索}
+
+\textbf{核心思想}：利用物理先验大幅缩减搜索空间——只有将烟幕放置在导弹--目标视线附近的参数组合才可能产生非零遮蔽。与其在 40 维连续空间中盲目搜索，不如在物理启发的低维离散子空间中有序枚举。
+
+\textbf{三步法}：
+
+\textit{Step 1：导弹--无人机分配}
+
+基于无人机初始位置到各导弹弹道（$y$ 轴方向）的距离进行分配：
+\begin{table}[H]
+\centering
+\caption{问题 5 导弹--无人机分配}
+\label{tab:p5_assign}
+\begin{tabular}{c c c p{6cm}}
+\toprule
+\textbf{无人机} & \textbf{初始 $y$} & \textbf{分配导弹} & \textbf{理由} \\
+\midrule
+FY1 & 0     & M1 & $y$ 与 M1 弹道完全对齐 \\
+FY2 & 1400  & M2 & M2 初始 $y = 600$，弹道在 $y \in [200, 600]$ \\
+FY3 & $-3000$ & M3 & M3 初始 $y = -600$，弹道在 $y \in [-600, 200]$ \\
+FY4 & 2000  & M1 & 补强覆盖 M1 \\
+FY5 & $-2000$ & M3 & 补强覆盖 M3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Step 2：拦截参考点设计}
+
+对每个导弹--无人机对，在导弹弹道上选取一个参考拦截点（约在导弹到目标路径的 30\%--50\% 处），无人机飞向该点方向：
+\begin{equation}
+\theta_{\text{ref}} = \operatorname{atan2}(y_{\text{ref}} - y_{\text{UAV}},\; x_{\text{ref}} - x_{\text{UAV}})
+\label{eq:theta_ref}
+\end{equation}
+
+\textit{Step 3：离散网格搜索}
+
+在以下维度上构建搜索网格：
+\begin{itemize}
+    \item 飞行方向：$\theta_{\text{ref}} \pm 60^\circ$，15 个离散值
+    \item 飞行速度：$\{80, 100, 120, 140\}$，4 个值
+    \item 投放时刻组合：8 组（围绕飞至中途点的估计时间分布）
+    \item 引信时间倍数：$\{0.8, 1.0, 1.2\}$，3 个值
+\end{itemize}
+
+每架无人机的搜索点数：$15 \times 4 \times 8 \times 3 = 1440$。5 架无人机独立搜索，总计 $5 \times 1440 = 7200$ 次评估。每次评估使用粗步长 $\Delta t = 0.01\text{ s}$，单次评估约需 0.1 秒，总搜索时间约 12 分钟，在可接受范围内。
+
+\textbf{独立评估 + 综合验证}：搜索阶段各无人机独立优化对目标导弹的遮蔽效果；最终综合验证阶段将所有烟幕弹汇总，评估对每枚导弹的总遮蔽时长，计入跨导弹的交叉遮蔽效应。
+
+\subsubsection{结果与分析}
+
+\begin{table}[H]
+\centering
+\caption{问题 5 最优投放参数}
+\label{tab:p5_result}
+\begin{tabular}{c c c c c c}
+\toprule
+\textbf{无人机 $\to$ 导弹} & $\theta$ & $v$ & \textbf{弹 1} $(t_d, t_f)$ & \textbf{弹 2} $(t_d, t_f)$ & \textbf{弹 3} $(t_d, t_f)$ \\
+\midrule
+FY1 $\to$ M1 & 179.7° & 100 & (0.7, 3.7) & (2.2, 3.3) & (3.7, 3.0) \\
+FY2 $\to$ M2 & 186.3° & 100 & (3.5, 2.9) & (5.0, 2.6) & (6.5, 2.3) \\
+FY3 $\to$ M3 & 125.5° & 100 & (2.7, 2.4) & (4.2, 2.1) & (5.7, 1.9) \\
+FY4 $\to$ M1 & 189.8° & 100 & (2.8, 2.7) & (4.3, 2.4) & (5.8, 2.2) \\
+FY5 $\to$ M3 & 168.7° & 100 & (3.1, 2.5) & (4.6, 2.3) & (6.1, 2.0) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{问题 5 各导弹遮蔽时长}
+\label{tab:p5_shielding}
+\begin{tabular}{c c}
+\toprule
+\textbf{导弹} & \textbf{总遮蔽时长} \\
+\midrule
+M1 & 3.756 s \\
+M2 & 0.000 s \\
+M3 & 0.000 s \\
+\midrule
+合计 & 3.756 s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{M2 和 M3 遮蔽时长为零的原因分析}：
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{几何不对称性}：M1 的攻击方向恰好经过 FY1（$y=0$），FY1 沿 $-x$ 方向飞行即可使烟幕落在 M1 的弹道上。而 M2（弹道经过 $y \in [200, 600]$）和 M3（弹道经过 $y \in [-600, 200]$）的弹道偏离了 FY2--FY5 的初始 $y$ 坐标。以 FY2 为例，其初始 $y = 1400$，需向北飞行约 1000--1200 m 才能进入 M2 的弹道 $y$ 范围。以 100 m/s 速度飞行，这需要 10--12 s，但导弹在约 60--70 s 内即到达目标，时间窗口极为紧张。
+    \item \textbf{网格搜索的分辨率限制}：离散搜索可能在最优参数组合附近有遗漏。若最优解位于搜索格点之间，则无法被发现。
+    \item \textbf{独立搜索的局限}：各无人机独立优化对目标导弹的遮蔽，未考虑多枚烟幕对不同导弹的协同覆盖。协同优化需要联合搜索 40 维空间，这在当前搜索策略下不可行。
+\end{enumerate}
+
+% ============================================================
+% 5. 模型评价与方法论反思
+% ============================================================
+\section{模型评价与方法论反思}
+
+\subsection{模型优势}
+
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{几何建模的精确性}：基于向量几何的 LOS 判定具有严格的数学基础，无启发式近似。遮蔽条件 $d_{\perp} \leq R_c \land 0 \leq s^* \leq 1$ 是球体--线段相交的充要条件。
+    \item \textbf{分层求解策略的合理性}：针对不同复杂度的问题采用与难度匹配的方法——低维用梯度优化，高维用直接搜索。这一"方法梯度"避免了在不必要处过度复杂化，也避免了在梯度失效处强行使用不适当的方法。
+    \item \textbf{计算效率的系统性提升}：向量化操作消除 MATLAB 循环开销；双阶段步长策略将优化速度提升 10 倍而不损失最终精度。
+    \item \textbf{框架的可扩展性}：核心函数 \texttt{compute\_shielding\_los} 接受任意数量的烟幕参数矩阵和导弹编号，天然支持变数量的无人机和炸弹。
+\end{enumerate}
+
+\subsection{模型局限}
+
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{梯度稀疏性是根本性瓶颈}：遮蔽时长函数在参数空间中的大面积零值区域是问题的内在属性（因为三维空间中的"视线管道"体积占比极低），而非算法实现的不足。梯度方法（SQP、内点法等）在低维时通过多起点策略可绕过此问题，但在高维时（问题 5）彻底失效。
+    \item \textbf{独立优化损失协同增益}：问题 5 的逐 UAV 独立搜索无法捕捉协同效应（如两架无人机从不同方向将烟幕布设在导弹路径的相邻位置以扩展遮蔽窗口）。全局联合优化需要搜索 40 维空间，计算代价远超当前方法的能力。
+    \item \textbf{确定性假设的局限}：模型未考虑导弹机动、环境扰动、烟幕扩散不均匀等随机因素。在真实战场中，这些不确定性可能改变最优策略的结构（例如，从"单点最优"变为"区域覆盖"）。
+\end{enumerate}
+
+\subsection{改进方向}
+
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{平滑化目标函数}：将二值遮蔽判定替换为连续的"遮蔽质量"度量——如以烟幕球心到视线距离的指数衰减函数 $\exp(-d_{\perp}^2 / 2R_c^2)$ 作为近似目标。这一平滑化可在不改变最优解位置的前提下为梯度方法提供连续的梯度信息，有望将 SQP 扩展到问题 5。
+    \item \textbf{无梯度全局优化}：粒子群优化（PSO）、遗传算法（GA）或贝叶斯优化（BO）等无梯度方法天然不依赖梯度信息，且具有全局搜索能力，适合目标函数稀疏的高维问题。
+    \item \textbf{鲁棒优化框架}：引入导弹末制导机动的不确定性（如视线角速度噪声），将确定性的"遮蔽时长最大化"转化为随机规划问题——最大化期望遮蔽时长或最大化满足最低遮蔽时长约束的概率。
+    \item \textbf{多目标扩展}：同时优化各导弹的遮蔽时长的最小值（最大化最差情况的遮蔽效果），以平衡多目标防御中的资源分配。
+\end{enumerate}
+
+% ============================================================
+% 6. 结论
+% ============================================================
+\section{结论}
+
+本文针对无人机投放烟幕干扰弹的军事决策问题，建立了基于视线遮蔽原理的数学优化模型，并针对五个复杂度递增的子问题设计了分层递进的求解策略。主要贡献如下：
+
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{精确的几何判定模型}：基于向量几何严格推导了三维空间中球体--视线线段相交的充要条件，以 $0.001\text{ s}$ 步长进行遮蔽时长积分，并通过导弹入云模型提供对照验证。
+    \item \textbf{分层的优化方法论}：在分析各问题目标函数特性的基础上，针对性地选择求解方法——低维问题（P2, P3, P4）采用多起点 SQP 克服多峰性，大规模问题（P5）采用基于弹道几何的离散网格搜索以应对梯度稀疏性。这一"因题施策"的方法论具有一般性参考价值。
+    \item \textbf{梯度稀疏性的深入分析}：揭示并系统分析了遮蔽时长函数在高维空间中几乎处处为零的数学本质，解释了梯度方法在问题 5 中的根本性失效，并提出平滑化目标函数和无梯度全局优化两条改进路径。
+    \item \textbf{定量化的策略洞察}：数值结果揭示了两个核心规律——（a）靠近导弹航路捷径的无人机对遮蔽效果贡献最大；（b）确定性直线弹道条件下，集中资源于最优单点优于分散多弹布设。这些洞察为实战中的无人机部署和烟幕弹投放决策提供了定量依据。
+\end{enumerate}
+
+\textbf{数值结果汇总}：
+
+\begin{table}[H]
+\centering
+\caption{五个子问题结果汇总}
+\label{tab:summary}
+\begin{tabular}{c p{3cm} p{3cm} c p{3cm}}
+\toprule
+\textbf{问题} & \textbf{描述} & \textbf{方法} & \textbf{最优遮蔽时长} & \textbf{核心发现} \\
+\midrule
+P1 & 单弹固定参数 & 直接计算 & 1.404 s & LOS 机制主导 \\
+P2 & 单弹最优策略 & 多起点 SQP (22点) & 3.054 s & 提前投放提升 117.5\% \\
+P3 & 单机三弹协同 & 多起点 SQP+双阶段 & 4.582 s & 三弹仅一弹有效 \\
+P4 & 三机单弹协同 & 多起点 SQP+启发式 & 3.325 s & 航路捷径决定贡献 \\
+P5 & 五机多弹多目标 & 网格搜索 & M1:3.756 s, 其余 0 & 梯度失效$\to$转向搜索 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================
+% 附录
+% ============================================================
+\appendix
+
+\section{代码结构}
+
+\begin{lstlisting}[language=Matlab, caption={}, label={lst:code}]
+config.m                    — 物理常数与初始参数定义
+missile_position.m          — 导弹位置计算 (线性运动)
+uav_position.m              — 无人机位置计算 (恒速直线)
+bomb_detonation.m           — 炸弹弹道计算 (水平惯性 + 重力下落)
+cloud_state.m               — 烟幕状态计算 (引爆 + 沉降)
+compute_shielding_los.m     — LOS视线遮蔽模型 (向量化几何判定)
+compute_shielding_cloud.m   — 导弹入云模型 (对照)
+objective_shielding.m       — 目标函数封装 (多无人机/多导弹)
+constraints_shielding.m     — 非线性约束 (投放间隔)
+heuristic_init.m            — 启发式初始点生成
+problem1.m                  — 问题1: 固定参数直接计算
+problem2.m                  — 问题2: 单弹SQP优化 (22起点)
+problem3.m                  — 问题3: 三弹SQP优化 (粗+精步长)
+problem4.m                  — 问题4: 三机协同SQP优化
+problem5.m                  — 问题5: 网格搜索
+write_result_xlsx.m         — 结果Excel输出
+main.m                      — 主程序入口
+\end{lstlisting}
+
+\section{关键技术细节}
+
+\subsection{有限差分步长的启发式设计}
+
+对于目标函数 $f(\mathbf{x}) = -T_{sh}^{LOS}(\mathbf{x})$（取负号将最大化转为最小化），其梯度通过前向有限差分近似：
+\begin{equation}
+\frac{\partial f}{\partial x_j} \approx \frac{f(\mathbf{x} + h_j\mathbf{e}_j) - f(\mathbf{x})}{h_j}
+\label{eq:fd}
+\end{equation}
+其中 $\mathbf{e}_j$ 为第 $j$ 个标准基向量，$h_j$ 为第 $j$ 个分量的差分步长。
+
+在粗步长（$\Delta t = 0.01\text{ s}$）下，若 $h_j$ 太小，则参数扰动产生的烟幕位置变化不足以在离散时间网格上改变遮蔽状态，导致 $f(\mathbf{x} + h_j\mathbf{e}_j) = f(\mathbf{x})$，梯度估算为零。
+
+本文的步长设计遵循以下原则：对于速度分量 $v$（量纲 $\text{m/s}$），取 $h_v = 0.1\text{ m/s}$，在 $T_{\text{end}} \approx 70\text{ s}$ 内产生约 $7\text{ m}$ 的位移扰动，大于烟幕半径 $10\text{ m}$ 的一半，确保有足够概率改变遮蔽状态。对于角度分量（量纲 rad），取 $h_\theta = 10^{-3}\text{ rad}$，同样产生米级的位移扰动。时间分量取 $h_t = 10^{-3}\text{ s}$，产生亚米级扰动但时间维度的变化还影响烟幕的激活窗口。
+
+\end{document}

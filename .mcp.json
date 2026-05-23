@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "matlab": {
+      "command": "d:\\cursor IDE\\matlab\\matlab-mcp-server.exe",
+      "args": [
+        "--matlab-session-mode",
+        "existing",
+        "--disable-telemetry"
+      ]
+    }
+  }
+}

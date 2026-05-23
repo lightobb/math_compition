@@ -1,0 +1,1 @@
+Error with supplied arguments: option "matlab-root" is not compatible with MATLAB session mode set to "existing".
