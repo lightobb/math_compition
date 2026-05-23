@@ -1,6 +1,6 @@
 """
 问题二：无随机扰动下的多目标景点优选与基准行程设计
-MILP + 详细时间轴生成 | 修复全部7个问题
+MILP + 详细时间轴生成
 """
 import pulp
 from collections import defaultdict
@@ -114,9 +114,9 @@ def build_and_solve():
     for d in days:
         model += day_visit[d] == pulp.lpSum(spots_info[s]['comf_h'] * y[(s,d)] for s in spots)
 
-    # ---- 通勤时间（修复问题2+3） ----
+    # ---- 通勤时间 ----
     for d in days:
-        # 酒店→各景点 (出境)
+        # 酒店→各景点
         hotel_out = pulp.lpSum(D['Hotel'][s] * y[(s,d)] for s in spots)
 
         # 景点间通勤
@@ -126,7 +126,7 @@ def build_and_solve():
         # 返程修正：单景点日需额外加 d(H,s)，双景点日已被 hotel_out 覆盖
         # return_extra = hotel_out - sum_{pairs}(d(H,s1)+d(H,s2))*z
         #  单景点: d(H,s) - 0 = d(H,s)  ✓ (加回返程)
-        #  双景点: (d(H,s1)+d(H,s2)) - (d(H,s1)+d(H,s2)) = 0  ✓ (已正确)
+        #  双景点: (d(H,s1)+d(H,s2)) - (d(H,s1)+d(H,s2)) = 0
         return_extra = hotel_out - pulp.lpSum(
             (D['Hotel'][s1] + D['Hotel'][s2]) * z[(s1,s2,d)]
             for s1 in spots for s2 in spots if s1 < s2
@@ -176,7 +176,7 @@ def build_and_solve():
     }
 
 
-# ====================== 时间轴生成 (修复问题4+5+6+7) ======================
+# ====================== 时间轴生成 ======================
 def hm(h):
     """浮点小时 → HH:MM"""
     hh, mm = int(h), int((h - int(h)) * 60 + 0.5)
@@ -193,7 +193,7 @@ def generate_timeline(plan):
             continue
 
         ev = []
-        # ---- Day 1 特殊处理 (修复6) ----
+        # ---- Day 1 特殊处理 ----
         if d == 1:
             ev.append(("起床、早餐、整装", f"{hm(7.0)}-{hm(8.5)}", "1.5h（家）"))
             ev.append(("家→市区酒店（高速）", f"{hm(8.5)}-{hm(12.5)}", f"4.0h"))
@@ -201,7 +201,7 @@ def generate_timeline(plan):
             now = 13.0
             ev.append(("酒店出发", hm(now), ""))
         elif d == 5:
-            # ---- Day 5 特殊处理 (修复7) ----
+            # ---- Day 5 特殊处理 ----
             ev.append(("起床、早餐、整装", f"{hm(7.0)}-{hm(8.5)}", "1.5h"))
             now = 8.5
             ev.append(("酒店出发（携带行李）", hm(now), ""))
@@ -220,7 +220,7 @@ def generate_timeline(plan):
             drv = D[fr][s]
             arr = now + drv
 
-            # 开放时间检查 (修复4)
+            # 开放时间检查
             op_s, op_e = info['open']
             if arr < op_s:
                 ev.append((f"等待{s}开门", f"{hm(arr)}-{hm(op_s)}", f"等待{op_s-arr:.1f}h"))
@@ -260,7 +260,7 @@ def generate_timeline(plan):
         ev.append((f"← 返回酒店", f"{hm(now)}-{hm(ret)}", f"车程{drv_back:.1f}h"))
         now = ret
 
-        # Day 5 特别: 退房+回家 (修复7)
+        # Day 5 特别: 退房+回家
         if d == 5:
             ev.append(("酒店退房", f"{hm(now)}-{hm(now+CHECK_TIME)}", "0.5h"))
             now += CHECK_TIME

@@ -10,8 +10,8 @@ names = {'A1 古城老街','A2 海洋乐园','A3 滨海浴场','A4 森林公园'
 fprintf('原始矩阵 X (%d x %d):\n', size(X,1), size(X,2));
 disp(X);
 
-% 2. 对第 1~3 列正向化 (极小值 -> 极大值)
-cols = 1:3;                              % 在此修改需正向化的列号
+% 2. 对第 1~3 列正向化 (极小值->极大值)
+cols = 1:3;                              % 需正向化的列
 X_pos = Positivization(X, cols);         % 调用独立函数
 
 fprintf('\n正向化后 X_pos (列 %s 已转换):\n', mat2str(cols));

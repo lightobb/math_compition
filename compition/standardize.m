@@ -1,9 +1,10 @@
 function X_std = standardize(X, dir)
-% STANDARDIZE 极差法 (Min-Max) 数据标准化
-%   X_std = standardize(X, dir)
+%   极差法(Min-Max)数据标准化
+%
 %   输入:
 %     X   - 原始数据矩阵 (m × n), m个对象, n个指标
 %     dir - 指标方向向量 (1 × n), 1=正向, -1=负向
+%
 %   输出:
 %     X_std - 标准化矩阵 (m × n), 值域 [0, 1]
 
